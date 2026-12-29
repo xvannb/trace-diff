@@ -1,0 +1,31 @@
+# Local agent instructions (never commit to public repo)
+AGENTS.md
+
+# Design exploration scratch (keep public repo minimal)
+design-concepts/
+
+# User trace logs & local data (privacy protection)
+*.jsonl
+local_traces/
+.env
+.env.*
+
+# Build & packaging outputs
+node_modules/
+dist/
+build/
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+*.spec
+release/
+
+# OS & editor
+.DS_Store
+Thumbs.db
+*.log
+.vscode/
+.idea/
