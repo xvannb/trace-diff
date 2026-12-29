@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="trace-diff session diagnostics and diff instrument">
+  <title>trace-diff</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="inst-header">
+      <div class="brand-group">
+        <h1 class="brand-title">trace-diff</h1>
+        <span id="run-tag" class="run-tag" title=""></span>
+      </div>
+
+      <div class="header-controls">
+        <div class="segmented" role="tablist" aria-label="View mode" id="mode-switch">
+          <button type="button" class="seg-btn" role="tab" data-mode="diff" aria-selected="true" id="btn-mode-diff">对比</button>
+          <button type="button" class="seg-btn" role="tab" data-mode="single" aria-selected="false" id="btn-mode-single">单次</button>
+        </div>
+
+        <button type="button" class="ctrl-btn" id="btn-open-load">载入会话</button>
+
+        <button type="button" class="ctrl-btn ctrl-lang" id="btn-lang" aria-label="Toggle language">中 / EN</button>
+      </div>
+    </header>
+
+    <section class="kpi-strip" aria-label="Summary metrics" id="kpi-strip"></section>
+
+    <main class="workspace">
+      <section class="track-section" aria-label="Step token and cache tracks">
+        <div class="section-bar">
+          <h2 class="section-title" id="track-title">步进消耗与缓存</h2>
+          <div class="legend-row" id="legend-row">
+            <span class="legend-item"><span class="swatch swatch-cache" aria-hidden="true"></span><span id="leg-cache">缓存命中</span></span>
+            <span class="legend-item"><span class="swatch swatch-uncached" aria-hidden="true"></span><span id="leg-uncached">未命中</span></span>
+            <span class="legend-item"><span class="swatch swatch-write" aria-hidden="true"></span><span id="leg-write">缓存写入</span></span>
+            <span class="legend-item" id="legend-ref"><span class="swatch swatch-ref" aria-hidden="true"></span><span id="leg-ref">Run A</span></span>
+          </div>
+        </div>
+
+        <div class="matrix-wrap">
+          <div class="track-label-row">
+            <span id="lbl-tokens-track">Tokens</span>
+            <span class="track-scale" id="token-scale">0 - 260k</span>
+          </div>
+          <div class="bars-grid" id="token-bars" role="group" aria-label="Per step token bars"></div>
+
+          <div class="track-label-row track-label-cache">
+            <span id="lbl-cache-track">缓存命中率</span>
+            <span class="track-scale">0 - 100%</span>
+          </div>
+          <div class="cache-grid" id="cache-bars" role="group" aria-label="Per step cache hit bars"></div>
+          <div class="axis-row" id="axis-row" aria-hidden="true"></div>
+        </div>
+      </section>
+
+      <section class="ledger-section" aria-label="Anomalies and steps">
+        <div class="ledger-head">
+          <h2 class="section-title" id="ledger-title">异常锚点</h2>
+          <div class="tab-row" role="tablist" aria-label="Table filter">
+            <button type="button" class="tab-btn" role="tab" data-tab="anomalies" aria-selected="true" id="tab-anomalies">异常 (0)</button>
+            <button type="button" class="tab-btn" role="tab" data-tab="steps" aria-selected="false" id="tab-steps">全部步骤 (0)</button>
+          </div>
+        </div>
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead id="table-head"></thead>
+            <tbody id="table-body"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Slide-out Step Inspector Drawer (hidden until a step or anomaly is clicked) -->
+  <div class="overlay-scrim" id="drawer-scrim" hidden></div>
+  <aside class="inspector-drawer" id="inspector-drawer" role="dialog" aria-modal="true" aria-labelledby="insp-step" hidden>
+    <div class="insp-head">
+      <div class="insp-title-wrap">
+        <h2 class="insp-step" id="insp-step">Step 1</h2>
+        <span class="signal-tag" id="insp-badge"></span>
+      </div>
+      <div class="nav-pair">
+        <button type="button" class="icon-btn" id="btn-prev" aria-label="Previous step">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M10 3.5L5.5 8L10 12.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <button type="button" class="icon-btn" id="btn-next" aria-label="Next step">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M6 3.5L10.5 8L6 12.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <button type="button" class="icon-btn" id="btn-close-drawer" aria-label="Close inspector">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="insp-body" id="insp-body"></div>
+  </aside>
+
+  <!-- Load Session Dialog (hidden until "Load" is clicked) -->
+  <div class="overlay-scrim" id="load-scrim" hidden></div>
+  <section class="load-dialog" id="load-dialog" role="dialog" aria-modal="true" aria-labelledby="load-dialog-title" hidden>
+    <div class="dialog-head">
+      <h2 class="dialog-title" id="load-dialog-title">载入会话</h2>
+      <button type="button" class="icon-btn" id="btn-close-load" aria-label="Close dialog">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+
+    <div class="dialog-body">
+      <div class="dialog-block">
+        <div class="block-bar">
+          <h3 class="block-title" id="lbl-upload-sec">文件导入</h3>
+          <button type="button" class="text-btn" id="btn-load-demo">内置示例</button>
+        </div>
+
+        <div class="drop-zone" id="drop-zone" tabindex="0">
+          <input type="file" id="file-input" class="sr-only" accept=".jsonl,.json,.log,.txt" multiple>
+          <span class="drop-label" id="drop-label">拖放 .jsonl / .json 或点击选择（1 个单次 / 2 个对比）</span>
+        </div>
+
+        <div class="slot-row" id="file-slots" hidden>
+          <div class="slot-chip"><span class="slot-key">A</span><span class="slot-name" id="slot-a-name"></span></div>
+          <div class="slot-chip" id="slot-b-wrap" hidden><span class="slot-key">B</span><span class="slot-name" id="slot-b-name"></span></div>
+          <button type="button" class="primary-btn" id="btn-parse-files">解析</button>
+        </div>
+        <div class="form-error" id="load-error" role="alert" hidden></div>
+      </div>
+
+      <div class="dialog-block">
+        <div class="block-bar">
+          <h3 class="block-title" id="lbl-local-sec">本机最近会话</h3>
+          <button type="button" class="text-btn" id="btn-refresh-sessions">刷新</button>
+        </div>
+        <div class="session-list" id="session-list"></div>
+      </div>
+    </div>
+  </section>
+
+  <script src="app.js"></script>
+</body>
+</html>

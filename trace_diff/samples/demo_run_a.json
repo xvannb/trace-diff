@@ -1,0 +1,19 @@
+{
+  "file": "baseline_fix_auth.jsonl",
+  "steps": [
+    { "step": 1,  "tool": "fs.list_dir",  "target": "src/auth",                "cache_read": 88000,  "input_new": 16200, "cache_write": 12000, "output": 1800, "ms": 2100, "status": "ok", "prefix_hash": "9c4f", "diff": "7 files indexed" },
+    { "step": 2,  "tool": "fs.read_file", "target": "src/auth/session.ts",     "cache_read": 102000, "input_new": 8400,  "cache_write": 4200,  "output": 1400, "ms": 1900, "status": "ok", "prefix_hash": "9c4f", "diff": "184 lines read" },
+    { "step": 3,  "tool": "fs.read_file", "target": "src/auth/token.ts",       "cache_read": 112000, "input_new": 7800,  "cache_write": 3800,  "output": 1600, "ms": 2200, "status": "ok", "prefix_hash": "9c4f", "diff": "216 lines read" },
+    { "step": 4,  "tool": "fs.read_file", "target": "tests/auth.spec.ts",      "cache_read": 118000, "input_new": 7400,  "cache_write": 3200,  "output": 1500, "ms": 2000, "status": "ok", "prefix_hash": "9c4f", "diff": "142 lines read" },
+    { "step": 5,  "tool": "shell.exec",   "target": "vitest run auth.spec.ts", "cache_read": 121000, "input_new": 6800,  "cache_write": 2800,  "output": 1900, "ms": 4600, "status": "ok", "prefix_hash": "9c4f", "diff": "1 failed: token expiry skew" },
+    { "step": 6,  "tool": "fs.read_file", "target": "src/auth/clock.ts",       "cache_read": 123000, "input_new": 6200,  "cache_write": 2600,  "output": 1500, "ms": 1800, "status": "ok", "prefix_hash": "9c4f", "diff": "64 lines read" },
+    { "step": 7,  "tool": "fs.edit",      "target": "src/auth/token.ts",       "cache_read": 125000, "input_new": 5800,  "cache_write": 2400,  "output": 2400, "ms": 3400, "status": "ok", "prefix_hash": "9c4f", "diff": "+14 / -6 lines" },
+    { "step": 8,  "tool": "shell.exec",   "target": "vitest run auth.spec.ts", "cache_read": 127000, "input_new": 5600,  "cache_write": 2200,  "output": 1700, "ms": 4400, "status": "ok", "prefix_hash": "9c4f", "diff": "1 failed: refresh leeway" },
+    { "step": 9,  "tool": "fs.read_file", "target": "src/auth/refresh.ts",     "cache_read": 128000, "input_new": 5400,  "cache_write": 2000,  "output": 1600, "ms": 2100, "status": "ok", "prefix_hash": "9c4f", "diff": "prefix_hash: 9c4f (stable)" },
+    { "step": 10, "tool": "fs.edit",      "target": "src/auth/refresh.ts",     "cache_read": 130000, "input_new": 5200,  "cache_write": 2000,  "output": 2600, "ms": 3700, "status": "ok", "prefix_hash": "9c4f", "diff": "+9 / -3 lines" },
+    { "step": 11, "tool": "shell.exec",   "target": "vitest run auth.spec.ts", "cache_read": 132000, "input_new": 5000,  "cache_write": 1800,  "output": 1800, "ms": 4500, "status": "ok", "prefix_hash": "9c4f", "diff": "18 passed, 0 failed" },
+    { "step": 12, "tool": "fs.edit",      "target": "tests/auth.spec.ts",      "cache_read": 133000, "input_new": 4800,  "cache_write": 1800,  "output": 2200, "ms": 3200, "status": "ok", "prefix_hash": "9c4f", "diff": "+22 / -0 lines" },
+    { "step": 13, "tool": "shell.exec",   "target": "vitest run auth.spec.ts", "cache_read": 134000, "input_new": 4400,  "cache_write": 1600,  "output": 1500, "ms": 4300, "status": "ok", "prefix_hash": "9c4f", "diff": "20 passed, 0 failed" },
+    { "step": 14, "tool": "git.diff",     "target": "src/auth tests/auth",     "cache_read": 96800,  "input_new": 11200, "cache_write": 2600,  "output": 1500, "ms": 1600, "status": "ok", "prefix_hash": "9c4f", "diff": "3 files changed, +45 / -9" }
+  ]
+}

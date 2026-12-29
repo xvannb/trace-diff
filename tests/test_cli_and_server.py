@@ -1,0 +1,159 @@
+"""Integration tests for CLI commands and local HTTP server API."""
+
+from __future__ import annotations
+
+import io
+import json
+import tempfile
+import threading
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+from trace_diff.cli import main as cli_main
+from trace_diff.server import create_server
+
+
+class TestCLI(unittest.TestCase):
+    def test_cli_demo_json_and_export(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            export_file = Path(tmp) / "report.html"
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = cli_main(["--demo", "--json", "--lang", "en", "--export", str(export_file)])
+            self.assertEqual(rc, 0)
+            payload = json.loads(buf.getvalue())
+            self.assertEqual(payload["mode"], "diff")
+            self.assertEqual(payload["run_b"]["summary"]["total_tokens"], 4_620_000)
+
+            html_text = export_file.read_text(encoding="utf-8")
+            self.assertIn("<svg", html_text)
+            self.assertIn("Cache Bust", html_text)
+
+    def test_cli_single_and_missing_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            trace_path = Path(tmp) / "one.jsonl"
+            trace_path.write_text(
+                json.dumps({"tool": "fs.read", "target": "app.py", "cache_read": 20000, "input_new": 2000, "output": 300})
+                + "\n",
+                encoding="utf-8",
+            )
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = cli_main([str(trace_path), "--lang", "zh"])
+            self.assertEqual(rc, 0)
+            self.assertIn("单次诊断", buf.getvalue())
+
+            err_buf = io.StringIO()
+            with redirect_stderr(err_buf):
+                rc_missing = cli_main([str(Path(tmp) / "missing.jsonl")])
+            self.assertEqual(rc_missing, 2)
+
+    def test_cli_two_file_diff(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pa = Path(tmp) / "a.jsonl"
+            pb = Path(tmp) / "b.jsonl"
+            pa.write_text(
+                json.dumps({"tool": "fs.read", "target": "x.py", "cache_read": 90000, "input_new": 5000, "output": 400})
+                + "\n",
+                encoding="utf-8",
+            )
+            pb.write_text(
+                "\n".join(
+                    [
+                        json.dumps({"tool": "fs.read", "target": "x.py", "cache_read": 90000, "input_new": 5000, "output": 400}),
+                        json.dumps({"tool": "fs.read", "target": "y.py", "cache_read": 10000, "input_new": 85000, "output": 500}),
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = cli_main([str(pa), str(pb), "--lang", "en"])
+            self.assertEqual(rc, 0)
+            self.assertIn("Run A vs Run B", buf.getvalue())
+            self.assertIn("Cache Bust", buf.getvalue())
+
+
+class TestHTTPServer(unittest.TestCase):
+    def setUp(self) -> None:
+        self.server = create_server(host="127.0.0.1", port=0, auto_shutdown=False)
+        self.port = self.server.server_address[1]
+        self.base = f"http://127.0.0.1:{self.port}"
+        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+        self.thread.start()
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+    def _get(self, path: str) -> tuple[int, str]:
+        with urlopen(self.base + path, timeout=5) as resp:
+            return resp.status, resp.read().decode("utf-8")
+
+    def _post_json(self, path: str, body: dict) -> tuple[int, dict]:
+        data = json.dumps(body).encode("utf-8")
+        req = Request(self.base + path, data=data, headers={"Content-Type": "application/json"}, method="POST")
+        try:
+            with urlopen(req, timeout=5) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except HTTPError as exc:
+            return exc.code, json.loads(exc.read().decode("utf-8"))
+
+    def test_static_and_health_and_demo(self) -> None:
+        st, html = self._get("/")
+        self.assertEqual(st, 200)
+        self.assertIn("trace-diff", html)
+
+        st_h, health_raw = self._get("/api/health")
+        self.assertEqual(st_h, 200)
+        self.assertEqual(json.loads(health_raw)["status"], "ok")
+
+        st_d, demo_raw = self._get("/api/demo")
+        self.assertEqual(st_d, 200)
+        demo = json.loads(demo_raw)
+        self.assertEqual(demo["delta"]["divergence_step"], 9)
+
+        st_s, sess_raw = self._get("/api/sessions?limit=5")
+        self.assertEqual(st_s, 200)
+        self.assertIn("sessions", json.loads(sess_raw))
+
+    def test_upload_single_and_diff_and_error_cases(self) -> None:
+        line_a = json.dumps({"tool": "fs.read", "target": "a.py", "cache_read": 90000, "input_new": 5000, "output": 500})
+        line_b = json.dumps({"tool": "fs.read", "target": "a.py", "cache_read": 10000, "input_new": 85000, "output": 500})
+
+        st1, res1 = self._post_json("/api/upload", {"name": "a.jsonl", "content": line_a})
+        self.assertEqual(st1, 200)
+        self.assertEqual(res1["mode"], "single")
+
+        st2, res2 = self._post_json(
+            "/api/upload",
+            {
+                "run_a": {"name": "a.jsonl", "content": line_a},
+                "run_b": {"name": "b.jsonl", "content": line_a + "\n" + line_b},
+            },
+        )
+        self.assertEqual(st2, 200)
+        self.assertEqual(res2["mode"], "diff")
+        self.assertEqual(res2["run_b"]["summary"]["anomaly_count"], 1)
+
+        st_bad, err_res = self._post_json("/api/upload", {"name": "empty.jsonl", "content": "not json"})
+        self.assertEqual(st_bad, 422)
+        self.assertIn("error", err_res)
+
+        st_hb, hb = self._post_json("/api/heartbeat", {})
+        self.assertEqual(st_hb, 200)
+        self.assertTrue(hb["ok"])
+
+    def test_path_traversal_blocked(self) -> None:
+        try:
+            urlopen(self.base + "/../__init__.py", timeout=5)
+            self.fail("Expected HTTP error for path traversal")
+        except HTTPError as exc:
+            self.assertIn(exc.code, (403, 404))
+
+
+if __name__ == "__main__":
+    unittest.main()
