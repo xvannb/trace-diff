@@ -647,11 +647,20 @@ def parse_trace_text(
     return steps, fmt, warnings
 
 
+class FileTooLargeError(ValueError):
+    """Raised when a trace file exceeds the configured byte size limit."""
+
+
 def parse_trace_file(
     path: str | os.PathLike[str],
     force_format: Optional[str] = None,
+    max_bytes: Optional[int] = None,
 ) -> Tuple[List[StepRecord], str, List[str]]:
     """Read and parse a local trace file."""
     file_path = Path(path)
+    if max_bytes is not None:
+        size = file_path.stat().st_size
+        if size > max_bytes:
+            raise FileTooLargeError(f"File exceeds {max_bytes} byte limit")
     text = file_path.read_text(encoding="utf-8", errors="replace")
     return parse_trace_text(text, file_name=file_path.name, force_format=force_format)

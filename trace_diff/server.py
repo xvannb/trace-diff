@@ -10,16 +10,31 @@ import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
 from . import __version__
 from .analyzer import analyze_steps
 from .diff import diff_sessions
-from .discovery import discover_local_sessions, load_demo_texts, resolve_session_title, resource_path
-from .parsers import parse_trace_file, parse_trace_text
+from .discovery import (
+    allowed_session_roots,
+    discover_local_sessions,
+    load_demo_texts,
+    resolve_session_title,
+    resource_path,
+)
+from .parsers import FileTooLargeError, parse_trace_file, parse_trace_text
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB safety limit
+ALLOWED_TRACE_EXTENSIONS = (".jsonl", ".json")
+
+
+class AccessForbiddenError(Exception):
+    """Raised when a requested path violates the allowlist or extension policy."""
+
+
+class PayloadTooLargeError(Exception):
+    """Raised when a request payload or local trace file exceeds MAX_UPLOAD_BYTES."""
 
 
 def build_demo_diff() -> Dict[str, Any]:
@@ -41,8 +56,10 @@ class TraceDiffServer(ThreadingHTTPServer):
         auto_shutdown: bool = False,
         idle_timeout_sec: float = 18.0,
         shutdown_grace_sec: float = 2.5,
+        allowed_roots: Optional[List[Path]] = None,
     ) -> None:
         self.web_dir: Path = resource_path("web")
+        self.allowed_roots: Optional[List[Path]] = list(allowed_roots) if allowed_roots is not None else None
         self.auto_shutdown = auto_shutdown
         self.idle_timeout_sec = idle_timeout_sec
         self.shutdown_grace_sec = shutdown_grace_sec
@@ -53,6 +70,11 @@ class TraceDiffServer(ThreadingHTTPServer):
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
         super().__init__(server_address, TraceDiffHandler)
+
+    def get_allowed_roots(self) -> List[Path]:
+        if self.allowed_roots is not None:
+            return self.allowed_roots
+        return allowed_session_roots()
 
     def note_activity(self) -> None:
         with self._lock:
@@ -114,8 +136,10 @@ class TraceDiffHandler(BaseHTTPRequestHandler):
             length = int(length_str)
         except ValueError:
             raise ValueError("Invalid Content-Length")
-        if length < 0 or length > MAX_UPLOAD_BYTES:
-            raise ValueError("Payload exceeds 25 MB limit")
+        if length < 0:
+            raise ValueError("Invalid Content-Length")
+        if length > MAX_UPLOAD_BYTES:
+            raise PayloadTooLargeError("Payload exceeds 25 MB limit")
         if length == 0:
             return {}
         raw = self.rfile.read(length)
@@ -157,24 +181,89 @@ class TraceDiffHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def _analyze_source(self, item: Dict[str, Any], label: str) -> Any:
+    def _resolve_allowed_session_path(self, raw_path: Any) -> Path:
+        """Strictly validate a local trace path BEFORE any existence/stat probe.
+
+        1. Canonicalize with resolve(strict=False) without probing existence.
+        2. Enforce .jsonl / .json suffix and membership in allowlisted session roots.
+           Any violation raises AccessForbiddenError uniformly (HTTP 403), preventing
+           existence probing of arbitrary local files.
+        3. Only after passing allowlist + suffix checks, verify file existence,
+           re-check resolved symlink target against allowlist, and enforce MAX_UPLOAD_BYTES.
+        """
+        if not isinstance(raw_path, str) or not raw_path.strip() or "\x00" in raw_path:
+            raise AccessForbiddenError("Access denied")
+
+        try:
+            candidate = Path(raw_path).resolve(strict=False)
+        except (OSError, ValueError):
+            raise AccessForbiddenError("Access denied")
+
+        if candidate.suffix.lower() not in ALLOWED_TRACE_EXTENSIONS:
+            raise AccessForbiddenError("Access denied")
+
+        resolved_roots: List[Path] = []
+        for root in self.server.get_allowed_roots():
+            try:
+                resolved_roots.append(root.resolve(strict=False))
+            except (OSError, ValueError):
+                continue
+
+        if not any(candidate.is_relative_to(root) for root in resolved_roots):
+            raise AccessForbiddenError("Access denied")
+
+        # Only probe filesystem existence after passing suffix and allowlist checks
+        if not candidate.exists() or not candidate.is_file():
+            raise FileNotFoundError("Session file not found")
+
+        # Re-verify canonical real target against allowlist & suffix (prevents symlink escapes)
+        try:
+            real_path = candidate.resolve(strict=True)
+        except OSError:
+            raise FileNotFoundError("Session file not found")
+
+        if real_path.suffix.lower() not in ALLOWED_TRACE_EXTENSIONS:
+            raise AccessForbiddenError("Access denied")
+        if not any(real_path.is_relative_to(root) for root in resolved_roots):
+            raise AccessForbiddenError("Access denied")
+
+        try:
+            size_bytes = real_path.stat().st_size
+        except OSError:
+            raise FileNotFoundError("Session file not found")
+
+        if size_bytes > MAX_UPLOAD_BYTES:
+            raise PayloadTooLargeError("File exceeds 25 MB limit")
+
+        return real_path
+
+    def _analyze_source(self, item: Dict[str, Any], label: str, allow_path: bool = True) -> Any:
         explicit_title = str(item.get("title") or "").strip()
-        if item.get("path"):
-            p = Path(str(item["path"]))
-            if not p.exists() or not p.is_file():
-                raise FileNotFoundError(f"File not found: {p.name}")
-            steps, fmt, warnings = parse_trace_file(p)
-            title = explicit_title or resolve_session_title(p)
-            return analyze_steps(steps, file_name=p.name, source_format=fmt, label=label, warnings=warnings, title=title)
+        if "path" in item and item.get("path") is not None:
+            if not allow_path:
+                raise ValueError("The 'path' field is not permitted on this endpoint")
+            allowed_path = self._resolve_allowed_session_path(item["path"])
+            try:
+                steps, fmt, warnings = parse_trace_file(allowed_path, max_bytes=MAX_UPLOAD_BYTES)
+            except FileTooLargeError as exc:
+                raise PayloadTooLargeError(str(exc)) from exc
+            title = explicit_title or resolve_session_title(allowed_path)
+            return analyze_steps(steps, file_name=allowed_path.name, source_format=fmt, label=label, warnings=warnings, title=title)
         if "content" in item:
             name = str(item.get("name") or item.get("filename") or f"{label.lower().replace(' ', '_')}.jsonl")
             steps, fmt, warnings = parse_trace_text(str(item["content"]), file_name=name)
             return analyze_steps(steps, file_name=name, source_format=fmt, label=label, warnings=warnings, title=explicit_title or name)
-        raise ValueError("Expected 'path' or 'content'")
+        raise ValueError("Expected 'path' or 'content'" if allow_path else "Expected 'content'")
 
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         path = parsed.path
+
+        if path == "/favicon.ico":
+            self.send_response(HTTPStatus.NO_CONTENT)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
 
         if path == "/api/health":
             self._send_json({"status": "ok", "version": __version__, "pid": os.getpid()})
@@ -220,6 +309,9 @@ class TraceDiffHandler(BaseHTTPRequestHandler):
 
         try:
             body = self._read_json_body()
+        except PayloadTooLargeError as exc:
+            self._send_error_json(str(exc), HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+            return
         except ValueError as exc:
             self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
             return
@@ -231,11 +323,15 @@ class TraceDiffHandler(BaseHTTPRequestHandler):
 
         if path == "/api/analyze":
             try:
-                report = self._analyze_source(body, label="Run")
+                report = self._analyze_source(body, label="Run", allow_path=True)
                 if not report.steps:
                     self._send_error_json("No valid trace steps found in input", HTTPStatus.UNPROCESSABLE_ENTITY)
                     return
                 self._send_json(report.to_dict())
+            except AccessForbiddenError as exc:
+                self._send_error_json(str(exc), HTTPStatus.FORBIDDEN)
+            except PayloadTooLargeError as exc:
+                self._send_error_json(str(exc), HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
             except FileNotFoundError as exc:
                 self._send_error_json(str(exc), HTTPStatus.NOT_FOUND)
             except ValueError as exc:
@@ -254,15 +350,18 @@ class TraceDiffHandler(BaseHTTPRequestHandler):
                     if isinstance(body.get("run_b"), dict)
                     else {"path": body.get("path_b"), "content": body.get("content_b"), "name": body.get("name_b"), "title": body.get("title_b")}
                 )
-                # Drop None keys
                 src_a = {k: v for k, v in src_a.items() if v is not None}
                 src_b = {k: v for k, v in src_b.items() if v is not None}
-                rep_a = self._analyze_source(src_a, label="Run A")
-                rep_b = self._analyze_source(src_b, label="Run B")
+                rep_a = self._analyze_source(src_a, label="Run A", allow_path=True)
+                rep_b = self._analyze_source(src_b, label="Run B", allow_path=True)
                 if not rep_a.steps or not rep_b.steps:
                     self._send_error_json("One or both traces contained no valid steps", HTTPStatus.UNPROCESSABLE_ENTITY)
                     return
                 self._send_json(diff_sessions(rep_a, rep_b).to_dict())
+            except AccessForbiddenError as exc:
+                self._send_error_json(str(exc), HTTPStatus.FORBIDDEN)
+            except PayloadTooLargeError as exc:
+                self._send_error_json(str(exc), HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
             except FileNotFoundError as exc:
                 self._send_error_json(str(exc), HTTPStatus.NOT_FOUND)
             except ValueError as exc:
@@ -271,22 +370,26 @@ class TraceDiffHandler(BaseHTTPRequestHandler):
 
         if path == "/api/upload":
             try:
+                if "path" in body or "path_a" in body or "path_b" in body:
+                    raise ValueError("The 'path' field is not permitted on /api/upload")
                 run_a_raw = body.get("run_a")
                 run_b_raw = body.get("run_b")
                 if isinstance(run_a_raw, dict) and isinstance(run_b_raw, dict):
-                    rep_a = self._analyze_source(run_a_raw, label="Run A")
-                    rep_b = self._analyze_source(run_b_raw, label="Run B")
+                    rep_a = self._analyze_source(run_a_raw, label="Run A", allow_path=False)
+                    rep_b = self._analyze_source(run_b_raw, label="Run B", allow_path=False)
                     if not rep_a.steps or not rep_b.steps:
                         self._send_error_json("One or both uploaded files contained no valid steps", HTTPStatus.UNPROCESSABLE_ENTITY)
                         return
                     self._send_json(diff_sessions(rep_a, rep_b).to_dict())
                     return
                 single_src = run_b_raw if isinstance(run_b_raw, dict) else (run_a_raw if isinstance(run_a_raw, dict) else body)
-                rep = self._analyze_source(single_src, label="Run")
+                rep = self._analyze_source(single_src, label="Run", allow_path=False)
                 if not rep.steps:
                     self._send_error_json("Uploaded trace contained no valid steps", HTTPStatus.UNPROCESSABLE_ENTITY)
                     return
                 self._send_json(rep.to_dict())
+            except PayloadTooLargeError as exc:
+                self._send_error_json(str(exc), HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
             except ValueError as exc:
                 self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
             return
@@ -298,5 +401,6 @@ def create_server(
     host: str = "127.0.0.1",
     port: int = 0,
     auto_shutdown: bool = False,
+    allowed_roots: Optional[List[Path]] = None,
 ) -> TraceDiffServer:
-    return TraceDiffServer((host, port), auto_shutdown=auto_shutdown)
+    return TraceDiffServer((host, port), auto_shutdown=auto_shutdown, allowed_roots=allowed_roots)

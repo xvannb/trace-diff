@@ -238,6 +238,32 @@
     return summary.title || summary.file_name || '';
   }
 
+  function formatMetricSummary(metric) {
+    var text = String(metric == null ? '' : metric);
+    if (state.lang !== 'zh') return text;
+    var loopMatch = text.match(/^(\d+)x loop \/ (\d+) steps$/i);
+    if (loopMatch) {
+      return loopMatch[1] + ' 次循环 / ' + loopMatch[2] + ' 步';
+    }
+    var errMatch = text.match(/^(\d+) consecutive errors$/i);
+    if (errMatch) {
+      return '连续 ' + errMatch[1] + ' 次失败';
+    }
+    return text;
+  }
+
+  function localizeError(rawMsg) {
+    if (!rawMsg) return t('errParse');
+    if (state.lang !== 'zh') return rawMsg;
+    var low = String(rawMsg).toLowerCase();
+    if (low.indexOf('access denied') !== -1 || low.indexOf('forbidden') !== -1) return '无权访问该路径';
+    if (low.indexOf('not found') !== -1) return '会话文件不存在';
+    if (low.indexOf('exceeds') !== -1 || low.indexOf('25 mb') !== -1) return '文件超过 25 MB 限制';
+    if (low.indexOf('no valid') !== -1) return '未解析到有效轨迹步骤';
+    if (low.indexOf('not permitted') !== -1) return '请求参数不合法';
+    return t('errParse');
+  }
+
   function esc(str) {
     return String(str == null ? '' : str)
       .replace(/&/g, '&amp;')
@@ -399,6 +425,21 @@
     var aHtml = '';
     var stride = count > 40 ? 10 : (count > 18 ? 5 : 2);
 
+    var faultStartSteps = [];
+    steps.forEach(function (s, idx) {
+      if (Boolean(s.anomaly) && (idx === 0 || !steps[idx - 1].anomaly)) {
+        faultStartSteps.push(s.step);
+      }
+    });
+
+    function isNearFaultStart(stepNum) {
+      for (var i = 0; i < faultStartSteps.length; i++) {
+        var dist = Math.abs(stepNum - faultStartSteps[i]);
+        if (dist > 0 && dist <= 2) return true;
+      }
+      return false;
+    }
+
     steps.forEach(function (s, idx) {
       var isFault = Boolean(s.anomaly);
       var isSel = state.drawerOpen && s.step === state.selectedStep;
@@ -434,7 +475,9 @@
         '</button>';
 
       var isFaultStart = isFault && (idx === 0 || !steps[idx - 1].anomaly);
-      var showTick = (s.step === 1 || s.step === count || s.step % stride === 0 || isFaultStart);
+      var isEdge = (s.step === 1 || s.step === count);
+      var isStride = (s.step % stride === 0) && !isNearFaultStart(s.step);
+      var showTick = isFaultStart || (isEdge && !isNearFaultStart(s.step)) || isStride;
       aHtml += '<span class="axis-tick' + (isFaultStart ? ' is-fault' : '') + '">' + (showTick ? s.step : '') + '</span>';
     });
 
@@ -475,7 +518,7 @@
           '<td class="step-id">' + esc(a.step_label) + '</td>' +
           '<td><span class="signal-tag">' + esc(kindLabel(a.kind)) + '</span></td>' +
           '<td class="tool-mono col-hide-sm">' + esc(a.tool) + '</td>' +
-          '<td class="num col-hide-sm">' + esc(a.metric_summary) + '</td>' +
+          '<td class="num col-hide-sm">' + esc(formatMetricSummary(a.metric_summary)) + '</td>' +
           '<td class="num delta-fault">+' + esc(fmtTokens(a.wasted_tokens)) + '</td>' +
           '</tr>';
       }).join('');
@@ -786,7 +829,7 @@
       .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
       .then(function (res) {
         if (!res.ok) {
-          showLoadError(res.data.error || t('errParse'));
+          showLoadError(localizeError(res.data.error));
           return;
         }
         applyLoadedData(res.data);
@@ -810,7 +853,7 @@
       .then(function (res) {
         btnCompareLocal.disabled = false;
         if (!res.ok) {
-          showLoadError(res.data.error || t('errParse'));
+          showLoadError(localizeError(res.data.error));
           return;
         }
         applyLoadedData(res.data);
@@ -868,7 +911,7 @@
       .then(function (res) {
         btnParseFiles.disabled = false;
         if (!res.ok) {
-          showLoadError(res.data.error || t('errParse'));
+          showLoadError(localizeError(res.data.error));
           return;
         }
         state.pendingFiles = [];

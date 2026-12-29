@@ -147,30 +147,113 @@ class TestHTTPServer(unittest.TestCase):
         self.assertEqual(st_hb, 200)
         self.assertTrue(hb["ok"])
 
-    def test_analyze_and_diff_readable_title_passthrough(self) -> None:
+    def test_favicon_returns_204(self) -> None:
+        with urlopen(self.base + "/favicon.ico", timeout=5) as resp:
+            self.assertEqual(resp.status, 204)
+
+    def test_p0_path_allowlist_blocks_arbitrary_files_and_existence_probing(self) -> None:
+        # 1. System file outside allowlist (bad extension + outside root) -> 403
+        st_win, body_win = self._post_json("/api/analyze", {"path": r"C:\Windows\win.ini"})
+        self.assertEqual(st_win, 403)
+
+        # 2. Existing .json file in arbitrary temp dir -> 403 (identical error body, no oracle)
+        with tempfile.TemporaryDirectory() as tmp:
+            existing_json = Path(tmp) / "secret.json"
+            existing_json.write_text('{"steps":[]}', encoding="utf-8")
+            st_exist, body_exist = self._post_json("/api/analyze", {"path": str(existing_json)})
+            self.assertEqual(st_exist, 403)
+
+            # 3. Nonexistent path outside allowlist -> identical 403 & body (no existence oracle)
+            missing_json = Path(tmp) / "does_not_exist.jsonl"
+            st_miss, body_miss = self._post_json("/api/analyze", {"path": str(missing_json)})
+            self.assertEqual(st_miss, 403)
+            self.assertEqual(body_win, body_exist)
+            self.assertEqual(body_exist, body_miss)
+
+            # 4. /api/diff with non-allowlisted path on run_a or run_b -> 403
+            valid_content = json.dumps({"tool": "fs.read", "target": "a.py", "cache_read": 90000, "input_new": 5000, "output": 500})
+            st_da, _ = self._post_json(
+                "/api/diff",
+                {"run_a": {"path": str(existing_json)}, "run_b": {"content": valid_content, "name": "b.jsonl"}},
+            )
+            self.assertEqual(st_da, 403)
+            st_db, _ = self._post_json(
+                "/api/diff",
+                {"run_a": {"content": valid_content, "name": "a.jsonl"}, "run_b": {"path": str(existing_json)}},
+            )
+            self.assertEqual(st_db, 403)
+
+            # 5. /api/upload forbids path field completely -> 400
+            st_up1, _ = self._post_json("/api/upload", {"path": str(existing_json)})
+            self.assertEqual(st_up1, 400)
+            st_up2, _ = self._post_json(
+                "/api/upload",
+                {"run_a": {"path": str(existing_json)}, "run_b": {"content": valid_content, "name": "b.jsonl"}},
+            )
+            self.assertEqual(st_up2, 400)
+
+    def test_allowlisted_root_titles_and_oversize_413(self) -> None:
         line_a = json.dumps({"tool": "fs.read", "target": "a.py", "cache_read": 90000, "input_new": 5000, "output": 500})
         line_b = json.dumps({"tool": "fs.read", "target": "b.py", "cache_read": 10000, "input_new": 85000, "output": 500})
 
         with tempfile.TemporaryDirectory() as tmp:
-            pa = Path(tmp) / "transcript_full.jsonl"
-            pb = Path(tmp) / "other.jsonl"
-            pa.write_text(line_a + "\n", encoding="utf-8")
-            pb.write_text(line_a + "\n" + line_b + "\n", encoding="utf-8")
+            allowed_dir = Path(tmp)
+            srv = create_server(host="127.0.0.1", port=0, auto_shutdown=False, allowed_roots=[allowed_dir])
+            port = srv.server_address[1]
+            base = f"http://127.0.0.1:{port}"
+            t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+            t.start()
+            try:
+                def post(path: str, body: dict) -> tuple[int, dict]:
+                    data = json.dumps(body).encode("utf-8")
+                    req = Request(base + path, data=data, headers={"Content-Type": "application/json"}, method="POST")
+                    try:
+                        with urlopen(req, timeout=5) as resp:
+                            return resp.status, json.loads(resp.read().decode("utf-8"))
+                    except HTTPError as exc:
+                        return exc.code, json.loads(exc.read().decode("utf-8"))
 
-            st_a, res_a = self._post_json("/api/analyze", {"path": str(pa), "title": "Auth Baseline Run"})
-            self.assertEqual(st_a, 200)
-            self.assertEqual(res_a["summary"]["title"], "Auth Baseline Run")
+                pa = allowed_dir / "transcript_full.jsonl"
+                pb = allowed_dir / "other.jsonl"
+                pa.write_text(line_a + "\n", encoding="utf-8")
+                pb.write_text(line_a + "\n" + line_b + "\n", encoding="utf-8")
 
-            st_d, res_d = self._post_json(
-                "/api/diff",
-                {
-                    "run_a": {"path": str(pa), "title": "Baseline Auth"},
-                    "run_b": {"path": str(pb), "title": "Regression Auth"},
-                },
-            )
-            self.assertEqual(st_d, 200)
-            self.assertEqual(res_d["run_a"]["summary"]["title"], "Baseline Auth")
-            self.assertEqual(res_d["run_b"]["summary"]["title"], "Regression Auth")
+                # Readable title passthrough on allowlisted files
+                st_a, res_a = post("/api/analyze", {"path": str(pa), "title": "Auth Baseline Run"})
+                self.assertEqual(st_a, 200)
+                self.assertEqual(res_a["summary"]["title"], "Auth Baseline Run")
+
+                st_d, res_d = post(
+                    "/api/diff",
+                    {
+                        "run_a": {"path": str(pa), "title": "Baseline Auth"},
+                        "run_b": {"path": str(pb), "title": "Regression Auth"},
+                    },
+                )
+                self.assertEqual(st_d, 200)
+                self.assertEqual(res_d["run_a"]["summary"]["title"], "Baseline Auth")
+                self.assertEqual(res_d["run_b"]["summary"]["title"], "Regression Auth")
+
+                # Disallowed extension inside allowlisted dir -> 403
+                bad_ext = allowed_dir / "notes.txt"
+                bad_ext.write_text("hello", encoding="utf-8")
+                st_ext, _ = post("/api/analyze", {"path": str(bad_ext)})
+                self.assertEqual(st_ext, 403)
+
+                # Missing .jsonl inside allowlisted dir -> 404
+                st_404, _ = post("/api/analyze", {"path": str(allowed_dir / "missing.jsonl")})
+                self.assertEqual(st_404, 404)
+
+                # Oversize (> 25 MB) file inside allowlisted dir -> 413
+                big_file = allowed_dir / "oversize.jsonl"
+                with big_file.open("wb") as fh:
+                    fh.seek(25 * 1024 * 1024 + 1024)
+                    fh.write(b"\n")
+                st_413, _ = post("/api/analyze", {"path": str(big_file)})
+                self.assertEqual(st_413, 413)
+            finally:
+                srv.shutdown()
+                srv.server_close()
 
     def test_path_traversal_blocked(self) -> None:
         try:

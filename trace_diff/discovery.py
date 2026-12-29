@@ -456,6 +456,21 @@ def _walk_bounded(
     return found
 
 
+def allowed_session_roots() -> List[Path]:
+    """Return the controlled allowlist of local agent session root directories."""
+    home = Path.home()
+    roots: List[Path] = [
+        home / ".codex" / "sessions",
+        home / ".claude" / "projects",
+        home / ".gemini" / "antigravity" / "brain",
+    ]
+    orca = _orca_appdata_dir()
+    if orca:
+        roots.append(orca / "codex-runtime-home" / "home" / "sessions")
+        roots.append(orca / "agy-sessions")
+    return roots
+
+
 def _default_source_specs() -> List[Tuple[str, Path, Tuple[str, ...]]]:
     home = Path.home()
     specs: List[Tuple[str, Path, Tuple[str, ...]]] = [
