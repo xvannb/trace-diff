@@ -59,6 +59,7 @@
       localSec: '本机最近会话',
       refreshBtn: '刷新',
       openBtn: '载入',
+      compareBtn: '对比',
       emptyLocal: '未发现本机会话文件',
       loading: '载入中…',
       errParse: '解析失败，请确认文件为有效 JSONL / JSON 轨迹',
@@ -122,7 +123,8 @@
       parseBtn: 'Analyze',
       localSec: 'Local sessions',
       refreshBtn: 'Refresh',
-      openBtn: 'Open',
+      openBtn: 'Load',
+      compareBtn: 'Compare',
       emptyLocal: 'No local session logs found',
       loading: 'Loading…',
       errParse: 'Failed to parse trace file. Check JSONL / JSON format.',
@@ -153,6 +155,9 @@
     drawerOpen: false,
     loadOpen: false,
     pendingFiles: [],
+    localSessions: [],
+    pickedA: null,
+    pickedB: null,
     lastFocus: null
   };
 
@@ -207,6 +212,10 @@
   var elLoadError = document.getElementById('load-error');
   var elLblLocalSec = document.getElementById('lbl-local-sec');
   var btnRefreshSessions = document.getElementById('btn-refresh-sessions');
+  var elLocalDiffBar = document.getElementById('local-diff-bar');
+  var elLocalAName = document.getElementById('local-a-name');
+  var elLocalBName = document.getElementById('local-b-name');
+  var btnCompareLocal = document.getElementById('btn-compare-local');
   var elSessionList = document.getElementById('session-list');
 
   function t(key) {
@@ -215,6 +224,18 @@
 
   function kindLabel(kind) {
     return (I18N[state.lang].kinds && I18N[state.lang].kinds[kind]) || kind;
+  }
+
+  function sourceLabel(src) {
+    if (src === 'antigravity') return 'Antigravity';
+    if (src === 'codex') return 'Codex';
+    if (src === 'claude_code') return 'Claude';
+    return src || 'Trace';
+  }
+
+  function displayTitle(summary) {
+    if (!summary) return '';
+    return summary.title || summary.file_name || '';
   }
 
   function esc(str) {
@@ -291,6 +312,7 @@
     btnParseFiles.textContent = t('parseBtn');
     elLblLocalSec.textContent = t('localSec');
     btnRefreshSessions.textContent = t('refreshBtn');
+    btnCompareLocal.textContent = t('compareBtn');
   }
 
   function renderModeControls() {
@@ -312,7 +334,7 @@
     if (diffOn) {
       var ref = refReport();
       var d = state.data.delta;
-      var tag = ref.summary.file_name + ' / ' + s.file_name;
+      var tag = displayTitle(ref.summary) + ' / ' + displayTitle(s);
       elRunTag.textContent = tag;
       elRunTag.title = tag;
       elLegendRef.style.display = 'inline-flex';
@@ -336,8 +358,9 @@
           '<span class="kpi-values"><span class="kpi-num ' + tokDeltaCls + '">' + esc(fmtSignedTokens(d.total_tokens)) + '</span>' +
           '<span class="kpi-delta is-muted">' + esc(costDeltaStr) + '</span></span></div>';
     } else {
-      elRunTag.textContent = s.file_name;
-      elRunTag.title = s.file_name;
+      var singleTag = displayTitle(s);
+      elRunTag.textContent = singleTag;
+      elRunTag.title = singleTag;
       elLegendRef.style.display = 'none';
 
       elKpiStrip.innerHTML =
@@ -584,6 +607,9 @@
     if (state.drawerOpen) {
       renderDrawer();
     }
+    if (state.loadOpen) {
+      renderSessionList();
+    }
   }
 
   function openDrawer(stepNum) {
@@ -676,29 +702,77 @@
       .catch(function () { showLoadError(t('errParse')); });
   }
 
+  function renderLocalDiffBar() {
+    var diffMode = state.viewMode === 'diff';
+    if (!diffMode || (!state.pickedA && !state.pickedB)) {
+      elLocalDiffBar.hidden = true;
+      return;
+    }
+    elLocalDiffBar.hidden = false;
+    elLocalAName.textContent = state.pickedA ? state.pickedA.title : '...';
+    elLocalBName.textContent = state.pickedB ? state.pickedB.title : '...';
+    btnCompareLocal.disabled = !(state.pickedA && state.pickedB);
+  }
+
+  function renderSessionList() {
+    var list = state.localSessions || [];
+    renderLocalDiffBar();
+    if (!list.length) {
+      elSessionList.innerHTML = '<div class="session-empty">' + esc(t('emptyLocal')) + '</div>';
+      return;
+    }
+    var diffMode = state.viewMode === 'diff';
+    elSessionList.innerHTML = list.map(function (item, idx) {
+      var titleText = item.title || item.display_name || item.name;
+      var hoverPath = item.relative_path || item.name || '';
+      var metaParts = '';
+      if (item.project) {
+        metaParts += '<span class="session-project">' + esc(item.project) + '</span>';
+      }
+      if (item.time_short) {
+        metaParts += '<span class="session-time">' + esc(item.time_short) + '</span>';
+      }
+
+      var actionsHtml = '';
+      if (diffMode) {
+        var isA = state.pickedA && state.pickedA.path === item.path;
+        var isB = state.pickedB && state.pickedB.path === item.path;
+        actionsHtml =
+          '<button type="button" class="pick-btn' + (isA ? ' is-picked' : '') + '" data-pick="A" data-session-idx="' + idx + '" aria-pressed="' + (isA ? 'true' : 'false') + '">A</button>' +
+          '<button type="button" class="pick-btn' + (isB ? ' is-picked' : '') + '" data-pick="B" data-session-idx="' + idx + '" aria-pressed="' + (isB ? 'true' : 'false') + '">B</button>';
+      } else {
+        actionsHtml =
+          '<button type="button" class="session-open-btn" data-open="single" data-session-idx="' + idx + '">' + esc(t('openBtn')) + '</button>';
+      }
+
+      return '<div class="session-item">' +
+        '<div class="session-info" title="' + esc(hoverPath) + '">' +
+          '<div class="session-head-row">' +
+            '<span class="source-badge">' + esc(sourceLabel(item.source)) + '</span>' +
+            '<span class="session-title">' + esc(titleText) + '</span>' +
+          '</div>' +
+          (metaParts ? '<div class="session-meta-row">' + metaParts + '</div>' : '') +
+        '</div>' +
+        '<div class="session-actions">' + actionsHtml + '</div>' +
+      '</div>';
+    }).join('');
+  }
+
   function fetchLocalSessions() {
-    elSessionList.innerHTML = '<div class="session-empty">' + esc(t('loading')) + '</div>';
-    window.fetch('/api/sessions?limit=16')
+    if (state.localSessions.length) {
+      renderSessionList();
+    } else {
+      elSessionList.innerHTML = '<div class="session-empty">' + esc(t('loading')) + '</div>';
+    }
+    window.fetch('/api/sessions?limit=24')
       .then(function (r) { return r.json(); })
       .then(function (res) {
-        var list = (res && res.sessions) || [];
-        if (!list.length) {
-          elSessionList.innerHTML = '<div class="session-empty">' + esc(t('emptyLocal')) + '</div>';
-          return;
-        }
-        elSessionList.innerHTML = list.map(function (item, idx) {
-          return '<div class="session-item">' +
-            '<div class="session-meta">' +
-              '<span class="source-badge">' + esc(item.source) + '</span>' +
-              '<span class="session-name" title="' + esc(item.display_name) + '">' + esc(item.display_name) + '</span>' +
-            '</div>' +
-            '<button type="button" class="session-open-btn" data-session-idx="' + idx + '">' + esc(t('openBtn')) + '</button>' +
-          '</div>';
-        }).join('');
-        elSessionList._sessions = list;
+        state.localSessions = (res && res.sessions) || [];
+        renderSessionList();
       })
       .catch(function () {
-        elSessionList.innerHTML = '<div class="session-empty">' + esc(t('emptyLocal')) + '</div>';
+        state.localSessions = [];
+        renderSessionList();
       });
   }
 
@@ -707,7 +781,7 @@
     window.fetch('/api/analyze', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ path: session.path })
+      body: JSON.stringify({ path: session.path, title: session.title })
     })
       .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
       .then(function (res) {
@@ -718,6 +792,33 @@
         applyLoadedData(res.data);
       })
       .catch(function () { showLoadError(t('errParse')); });
+  }
+
+  function diffLocalSessions() {
+    if (!state.pickedA || !state.pickedB) return;
+    elLoadError.hidden = true;
+    btnCompareLocal.disabled = true;
+    window.fetch('/api/diff', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        run_a: { path: state.pickedA.path, title: state.pickedA.title },
+        run_b: { path: state.pickedB.path, title: state.pickedB.title }
+      })
+    })
+      .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+      .then(function (res) {
+        btnCompareLocal.disabled = false;
+        if (!res.ok) {
+          showLoadError(res.data.error || t('errParse'));
+          return;
+        }
+        applyLoadedData(res.data);
+      })
+      .catch(function () {
+        btnCompareLocal.disabled = false;
+        showLoadError(t('errParse'));
+      });
   }
 
   function setPendingFiles(fileList) {
@@ -833,12 +934,27 @@
   });
   btnParseFiles.addEventListener('click', parsePendingFiles);
 
+  btnCompareLocal.addEventListener('click', diffLocalSessions);
+
   elSessionList.addEventListener('click', function (e) {
     var btn = e.target.closest('[data-session-idx]');
-    if (!btn || !elSessionList._sessions) return;
+    if (!btn) return;
     var idx = parseInt(btn.getAttribute('data-session-idx'), 10);
-    var session = elSessionList._sessions[idx];
-    if (session) analyzeLocalSession(session);
+    var session = state.localSessions[idx];
+    if (!session) return;
+
+    var pick = btn.getAttribute('data-pick');
+    if (pick === 'A') {
+      state.pickedA = (state.pickedA && state.pickedA.path === session.path) ? null : session;
+      renderSessionList();
+      return;
+    }
+    if (pick === 'B') {
+      state.pickedB = (state.pickedB && state.pickedB.path === session.path) ? null : session;
+      renderSessionList();
+      return;
+    }
+    analyzeLocalSession(session);
   });
 
   [btnTabAnom, btnTabSteps].forEach(function (tab) {

@@ -394,6 +394,7 @@ def analyze_steps(
     source_format: str = "generic",
     label: str = "Run",
     warnings: Optional[List[str]] = None,
+    title: str = "",
 ) -> SessionReport:
     """Run all anomaly detectors and summarize a session."""
     # Ensure cumulative/computed fields are consistent
@@ -447,6 +448,7 @@ def analyze_steps(
         duration_sec=round(total_ms / 1000.0, 1),
         estimated_cost_usd=cost,
         anomaly_count=len(anomalies),
+        title=title or file_name,
     )
 
     return SessionReport(

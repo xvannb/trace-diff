@@ -16,7 +16,7 @@ from urllib.parse import parse_qs, urlparse
 from . import __version__
 from .analyzer import analyze_steps
 from .diff import diff_sessions
-from .discovery import discover_local_sessions, load_demo_texts, resource_path
+from .discovery import discover_local_sessions, load_demo_texts, resolve_session_title, resource_path
 from .parsers import parse_trace_file, parse_trace_text
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB safety limit
@@ -158,16 +158,18 @@ class TraceDiffHandler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def _analyze_source(self, item: Dict[str, Any], label: str) -> Any:
+        explicit_title = str(item.get("title") or "").strip()
         if item.get("path"):
             p = Path(str(item["path"]))
             if not p.exists() or not p.is_file():
                 raise FileNotFoundError(f"File not found: {p.name}")
             steps, fmt, warnings = parse_trace_file(p)
-            return analyze_steps(steps, file_name=p.name, source_format=fmt, label=label, warnings=warnings)
+            title = explicit_title or resolve_session_title(p)
+            return analyze_steps(steps, file_name=p.name, source_format=fmt, label=label, warnings=warnings, title=title)
         if "content" in item:
             name = str(item.get("name") or item.get("filename") or f"{label.lower().replace(' ', '_')}.jsonl")
             steps, fmt, warnings = parse_trace_text(str(item["content"]), file_name=name)
-            return analyze_steps(steps, file_name=name, source_format=fmt, label=label, warnings=warnings)
+            return analyze_steps(steps, file_name=name, source_format=fmt, label=label, warnings=warnings, title=explicit_title or name)
         raise ValueError("Expected 'path' or 'content'")
 
     def do_GET(self) -> None:  # noqa: N802
@@ -242,8 +244,16 @@ class TraceDiffHandler(BaseHTTPRequestHandler):
 
         if path == "/api/diff":
             try:
-                src_a = body.get("run_a") if isinstance(body.get("run_a"), dict) else {"path": body.get("path_a"), "content": body.get("content_a"), "name": body.get("name_a")}
-                src_b = body.get("run_b") if isinstance(body.get("run_b"), dict) else {"path": body.get("path_b"), "content": body.get("content_b"), "name": body.get("name_b")}
+                src_a = (
+                    body.get("run_a")
+                    if isinstance(body.get("run_a"), dict)
+                    else {"path": body.get("path_a"), "content": body.get("content_a"), "name": body.get("name_a"), "title": body.get("title_a")}
+                )
+                src_b = (
+                    body.get("run_b")
+                    if isinstance(body.get("run_b"), dict)
+                    else {"path": body.get("path_b"), "content": body.get("content_b"), "name": body.get("name_b"), "title": body.get("title_b")}
+                )
                 # Drop None keys
                 src_a = {k: v for k, v in src_a.items() if v is not None}
                 src_b = {k: v for k, v in src_b.items() if v is not None}

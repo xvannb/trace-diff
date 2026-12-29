@@ -4,7 +4,7 @@ from .analyzer import analyze_steps, estimate_cost_usd
 from .diff import diff_sessions
 from .parsers import parse_trace_file, parse_trace_text
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 __all__ = [
     "__version__",

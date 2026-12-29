@@ -86,6 +86,7 @@ class SessionSummary:
     duration_sec: float
     estimated_cost_usd: float
     anomaly_count: int
+    title: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)

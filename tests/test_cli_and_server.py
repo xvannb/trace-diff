@@ -147,6 +147,31 @@ class TestHTTPServer(unittest.TestCase):
         self.assertEqual(st_hb, 200)
         self.assertTrue(hb["ok"])
 
+    def test_analyze_and_diff_readable_title_passthrough(self) -> None:
+        line_a = json.dumps({"tool": "fs.read", "target": "a.py", "cache_read": 90000, "input_new": 5000, "output": 500})
+        line_b = json.dumps({"tool": "fs.read", "target": "b.py", "cache_read": 10000, "input_new": 85000, "output": 500})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pa = Path(tmp) / "transcript_full.jsonl"
+            pb = Path(tmp) / "other.jsonl"
+            pa.write_text(line_a + "\n", encoding="utf-8")
+            pb.write_text(line_a + "\n" + line_b + "\n", encoding="utf-8")
+
+            st_a, res_a = self._post_json("/api/analyze", {"path": str(pa), "title": "Auth Baseline Run"})
+            self.assertEqual(st_a, 200)
+            self.assertEqual(res_a["summary"]["title"], "Auth Baseline Run")
+
+            st_d, res_d = self._post_json(
+                "/api/diff",
+                {
+                    "run_a": {"path": str(pa), "title": "Baseline Auth"},
+                    "run_b": {"path": str(pb), "title": "Regression Auth"},
+                },
+            )
+            self.assertEqual(st_d, 200)
+            self.assertEqual(res_d["run_a"]["summary"]["title"], "Baseline Auth")
+            self.assertEqual(res_d["run_b"]["summary"]["title"], "Regression Auth")
+
     def test_path_traversal_blocked(self) -> None:
         try:
             urlopen(self.base + "/../__init__.py", timeout=5)

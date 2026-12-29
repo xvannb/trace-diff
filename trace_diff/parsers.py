@@ -174,7 +174,9 @@ def detect_format(records: List[Dict[str, Any]]) -> str:
         # Antigravity / Orca Transcript markers
         if "usageMetadata" in rec or "usage_metadata" in rec:
             agy_hits += 3
-        if any(k in rec for k in ("promptTokenCount", "cachedContentTokenCount", "candidatesTokenCount")):
+        if any(k in rec for k in ("promptTokenCount", "cachedContentTokenCount", "candidatesTokenCount", "cache_read_tokens")):
+            agy_hits += 3
+        if rtype in ("PLANNER_RESPONSE", "USER_INPUT", "SYSTEM_MESSAGE"):
             agy_hits += 3
         if rec.get("kind") in ("tool_call", "tool_response", "model_turn", "turn") or "functionCall" in rec or "tool_calls" in rec:
             agy_hits += 2
@@ -514,9 +516,10 @@ def _parse_antigravity(records: List[Dict[str, Any]]) -> List[StepRecord]:
         if not tool_name:
             tool_name = str(rec.get("kind") or rec.get("role") or "model.turn")
 
-        status = "error" if rec.get("error") or rec.get("status") in ("error", "failed", "fault") else "ok"
+        status = "error" if rec.get("error") or rec.get("status") in ("error", "failed", "fault", "ERROR") else "ok"
         error_msg = _truncate(str(rec["error"]), 120) if rec.get("error") else None
-        ts = rec.get("timestamp") if isinstance(rec.get("timestamp"), str) else None
+        raw_ts = rec.get("timestamp") or rec.get("created_at")
+        ts = raw_ts if isinstance(raw_ts, str) else None
         ts_ms = _parse_iso_ms(ts)
         duration_ms = _safe_int(rec.get("duration_ms", rec.get("latency_ms", rec.get("ms", 0))))
         if duration_ms == 0 and ts_ms is not None and prev_ts_ms is not None:

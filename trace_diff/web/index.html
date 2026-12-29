@@ -133,6 +133,11 @@
           <h3 class="block-title" id="lbl-local-sec">本机最近会话</h3>
           <button type="button" class="text-btn" id="btn-refresh-sessions">刷新</button>
         </div>
+        <div class="slot-row" id="local-diff-bar" hidden>
+          <div class="slot-chip"><span class="slot-key">A</span><span class="slot-name" id="local-a-name"></span></div>
+          <div class="slot-chip"><span class="slot-key">B</span><span class="slot-name" id="local-b-name"></span></div>
+          <button type="button" class="primary-btn" id="btn-compare-local" disabled>对比</button>
+        </div>
         <div class="session-list" id="session-list"></div>
       </div>
     </div>
